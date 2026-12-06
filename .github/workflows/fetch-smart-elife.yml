@@ -2,6 +2,11 @@ name: Fetch Complex Info (Smart eLife)
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Fetch data without creating a pull request
+        type: boolean
+        default: false
   schedule:
     - cron: '0 0 * * 0'
 
@@ -33,6 +38,7 @@ jobs:
         run: npm run refresh-smart-elife
 
       - name: Create Pull Request
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.dry_run }}
         uses: peter-evans/create-pull-request@v4
         with:
           add-paths: |

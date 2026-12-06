@@ -29,7 +29,7 @@ e편한세상 및 아크로 계열 아파트 단지를 위한 [Homebridge](https
 
 ## 설치 요구사항
 
-<img alt="node" src="https://img.shields.io/badge/node-%3E%3D14.15-brightgreen"> <img alt="homebridge" src="https://img.shields.io/badge/homebridge-%3E%3D1.5.1-brightgreen"> <img alt="iOS" src="https://img.shields.io/badge/iOS-%3E%3D12.0.0-brightgreen">
+<img alt="node" src="https://img.shields.io/badge/node-22.12%2B%20%7C%7C%2024-brightgreen"> <img alt="homebridge" src="https://img.shields.io/badge/homebridge-%3E%3D1.5.1-brightgreen"> <img alt="iOS" src="https://img.shields.io/badge/iOS-%3E%3D12.0.0-brightgreen">
 
 ## 설치
 
