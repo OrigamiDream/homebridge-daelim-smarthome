@@ -16,6 +16,7 @@
     "prepare": "npm run build",
     "clean": "rimraf ./dist",
     "build": "rimraf ./dist && tsc && cp -r ./homebridge-ui/public ./dist/homebridge-ui/public",
+    "test": "node --test",
     "prepublishOnly": "npm run build",
     "postpublish": "npm run clean",
     "refresh-daelim": "node complexes/daelim/index.js",
@@ -47,7 +48,7 @@
     "typescript": "6.0.3"
   },
   "dependencies": {
-    "@eneris/push-receiver": "4.3.1",
+    "@eneris/push-receiver": "4.4.0",
     "@homebridge/plugin-ui-utils": "0.0.19",
     "axios": "1.20.0",
     "ffmpeg-for-homebridge": "2.2.2",
