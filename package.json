@@ -16,7 +16,7 @@
     "prepare": "npm run build",
     "clean": "rimraf ./dist",
     "build": "rimraf ./dist && tsc && cp -r ./homebridge-ui/public ./dist/homebridge-ui/public",
-    "test": "node --test",
+    "test": "npm run build && node --test",
     "prepublishOnly": "npm run build",
     "postpublish": "npm run clean",
     "refresh-daelim": "node complexes/daelim/index.js",

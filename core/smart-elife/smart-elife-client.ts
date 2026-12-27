@@ -700,7 +700,8 @@ export default class SmartELifeClient {
         // including the ones whose device list was somebody else's - the server misresolves
         // the household for the list, not for the session. Declining here would leave a
         // working session without the credentials it needs.
-        const { html } = await this.fetchRenderedPage();
+        // The cached page may still carry the previous session's expired cloud token.
+        const { html } = await this.fetchRenderedPage(true);
         let { userKey, roomKey, accessToken } = parseWebSocketCredentials(html);
 
         userKey = userKey || this.config.userKey || "";
