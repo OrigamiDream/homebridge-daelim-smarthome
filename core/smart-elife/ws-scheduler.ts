@@ -19,7 +19,8 @@ export default class WebSocketScheduler {
     private wsReconnectAttempt: number = 0;
     private wsConnecting: boolean = false;
     private wsClosedByUser: boolean = false;
-    private wsLastAuthRefreshAtMs: number = 0;
+    private wsNeedsAuthRefresh = false;
+    private wsNextAuthRefreshAtMs = 0;
     private wsConnectPromise?: Promise<void>;
     /** Non-JSON frames discarded on the current connection, for log rate-limiting. */
     private wsNonJsonFrames: number = 0;
@@ -79,7 +80,9 @@ export default class WebSocketScheduler {
         this.clearWebSocketReconnectTimer();
 
         const attempt = Math.min(this.wsReconnectAttempt, 6);
-        const delayMs = Math.min(60_000, 1_000 * Math.pow(2, attempt));
+        // Keep the sign-in cooldown even if the server rejects a newly opened socket.
+        const authDelayMs = this.wsNeedsAuthRefresh ? this.wsNextAuthRefreshAtMs - Date.now() : 0;
+        const delayMs = Math.min(60_000, Math.max(1_000 * Math.pow(2, attempt), authDelayMs));
         this.wsReconnectAttempt += 1;
 
         this.log.warn(`[WebSocket] reconnect scheduled in ${Math.round(delayMs / 1000)}s (${reason})`);
@@ -155,6 +158,11 @@ export default class WebSocketScheduler {
      * when the event loop was busy across the round trip.
      */
     public async wsSendJson(payload: any, beforeSend?: () => void): Promise<boolean> {
+        // This payload already contains the old token. Leave the reconnect to the
+        // scheduler and let the next poll build a fresh payload after sign-in.
+        if(this.wsNeedsAuthRefresh) {
+            return false;
+        }
         try {
             await this.connectWebSocket();
             const ws = this.ws;
@@ -189,17 +197,33 @@ export default class WebSocketScheduler {
         }
     }
 
-    private async refreshAuthForWebSocket() {
-        const now = Date.now();
-        // Avoid hammering sign-in when server repeatedly drops the connection.
-        if(now - this.wsLastAuthRefreshAtMs < 15_000) {
+    private requireAuthRefresh(ws: WebSocket, reason: string) {
+        if(this.ws !== ws || this.wsNeedsAuthRefresh) {
             return;
         }
-        this.wsLastAuthRefreshAtMs = now;
+        // The close handler schedules one reconnect. Refresh inside its connection
+        // promise so a burst of expired replies cannot race multiple sign-ins.
+        this.wsNeedsAuthRefresh = true;
+        this.log.warn(`[WebSocket] Reconnecting after re-authentication (${reason}).`);
+        ws.close();
+    }
 
-        const response = await this.injector.onRefresh(this.client);
-        if(response !== ClientResponseCode.SUCCESS) {
-            throw new Error(`Could not re-establish authentication for WebSocket. (${response})`);
+    private async authenticateWebSocket() {
+        try {
+            let response: ClientResponseCode;
+            if(this.wsNeedsAuthRefresh) {
+                this.wsNextAuthRefreshAtMs = Date.now() + 15_000;
+                response = await this.injector.onRefresh(this.client);
+            } else {
+                response = await this.injector.onResilient(this.client);
+            }
+            if(response !== ClientResponseCode.SUCCESS) {
+                throw new Error(`WebSocket sign-in failed (${response}).`);
+            }
+            this.wsNeedsAuthRefresh = false;
+        } catch (err) {
+            this.scheduleWebSocketReconnect("sign-in failed");
+            throw err;
         }
     }
 
@@ -226,14 +250,7 @@ export default class WebSocketScheduler {
 
             this.wsConnecting = true;
             try {
-                // `serve()` is normally called after a successful sign-in, but keep this resilient.
-                const response = await this.injector.onResilient(this.client);
-                if(response !== ClientResponseCode.SUCCESS) {
-                    this.log.warn(`[WebSocket] cannot connect (sign-in failed: ${response}).`);
-                    this.scheduleWebSocketReconnect("sign-in failed");
-                    throw new Error(`WebSocket sign-in failed (${response}).`);
-                }
-
+                await this.authenticateWebSocket();
                 const url = this.getWebSocketUrl();
                 const headers = this.getWebSocketHeaders();
 
@@ -274,22 +291,15 @@ export default class WebSocketScheduler {
                     });
                 });
 
-                ws.on("message", async (data: WebSocket.RawData) => {
+                ws.on("message", (data: WebSocket.RawData) => {
+                    if(this.wsNeedsAuthRefresh) {
+                        return;
+                    }
                     const text = WebSocketScheduler.wsRawDataToString(data).trim();
 
                     // Mirror the HTTP retry logic: refresh auth when the server indicates login is required.
                     if(text === "accountError2" || text === "requireLoginForAjax" || /requireLogin/i.test(text)) {
-                        this.log.warn("[WebSocket] server requested re-authentication; reconnecting.");
-                        try {
-                            await this.refreshAuthForWebSocket();
-                        } catch (e) {
-                            this.log.error(`[WebSocket] re-authentication failed: ${(e as any)?.message || e}`);
-                        }
-                        try {
-                            ws.close();
-                        } catch {
-                            // ignore
-                        }
+                        this.requireAuthRefresh(ws, "login required");
                         return;
                     }
 
@@ -297,8 +307,6 @@ export default class WebSocketScheduler {
                     try {
                         json = Utils.parseJsonSafe(text);
                     } catch {
-                        // This handler is async; a throw here would surface as an
-                        // unhandled rejection rather than anything catchable.
                         // warn shows without debug mode, so it carries an escaped,
                         // bounded preview and fires once per connection; the full
                         // frame goes to debug like every other body this file logs,
@@ -314,6 +322,11 @@ export default class WebSocketScheduler {
                         }
                         this.log.debug(`[WebSocket] discarded a frame that is not JSON `
                             + `(${this.wsNonJsonFrames} so far): ${JSON.stringify(text)}`);
+                        return;
+                    }
+                    // An expired cloud token can arrive without a device header or action.
+                    if(json?.result?.status === "rs0303") {
+                        this.requireAuthRefresh(ws, "expired cloud token, rs0303");
                         return;
                     }
                     this.log.debug(`[WebSocket] message (JSON): ${JSON.stringify(json)}`);
@@ -335,15 +348,11 @@ export default class WebSocketScheduler {
                     this.log.warn(`[WebSocket] error: ${err?.message || err}`);
                 });
 
-                ws.on("unexpected-response", async (_req, res) => {
+                ws.on("unexpected-response", (_req, res) => {
                     const statusCode = (res as any)?.statusCode;
                     this.log.warn(`[WebSocket] unexpected response (status=${statusCode ?? "unknown"}).`);
                     if(statusCode === 401 || statusCode === 403) {
-                        try {
-                            await this.refreshAuthForWebSocket();
-                        } catch (e) {
-                            this.log.error(`[WebSocket] re-authentication failed after unexpected response: ${(e as any)?.message || e}`);
-                        }
+                        this.requireAuthRefresh(ws, `HTTP ${statusCode}`);
                     }
                 });
 
