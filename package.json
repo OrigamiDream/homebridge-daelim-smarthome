@@ -44,7 +44,7 @@
     "@types/ws": "8.18.1",
     "canvas": "3.2.1",
     "homebridge": "2.5.1",
-    "rimraf": "6.1.4",
+    "rimraf": "6.1.7",
     "typescript": "6.0.3"
   },
   "dependencies": {
